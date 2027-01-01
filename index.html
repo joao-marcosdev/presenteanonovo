@@ -1036,14 +1036,14 @@ class Historia {
     this.vistas = [];                          // últimas cenas: a página seguinte continua com outras
     this.carinho = { quando: 0, apelido: '' };  // quando foi a última declaração, e com qual apelido
     this.aoComecar = () => {}; this.aoDeclarar = () => {};
-    this.piso = () => 0; this.trechos = []; this.vendoFotos = () => false;     // altura do chão em cada ponto, e os pedaços planos da tela [início, fim]
+    this.piso = () => 0; this.trechos = []; this.vendoFotos = () => false; this.dica = true;     // altura do chão em cada ponto, e os pedaços planos da tela [início, fim]
   }
   comecar() {
     this.ele.x = -50 * this.esc; this.ela.x = this.larg + 50 * this.esc;
     this.ele.y = this.ela.y = this.piso(0); this.roteiro = this.historia();
   }
   mudar(x) {                                   // tocaram neles: param o que estão fazendo e começam uma cena que ainda não apareceu
-    this.limpar(); this.soltar(); this.chuva(x, 5); this.roteiro = this.historia(true);
+    this.dica = false; this.limpar(); this.soltar(); this.chuva(x, 5); this.roteiro = this.historia(true);
   }
   limpar() {                                   // a cena foi interrompida: nada dela pode sobrar
     this.rindo = 0; for (const b of [this.ele, this.ela]) Object.assign(b, { anim: 'parado', fala: null, plano: 0 });
@@ -1115,6 +1115,7 @@ class Historia {
     yield* this.encontrar(true, tocaram);
     while (true) {
       if (Math.abs(Date.now() - this.carinho.quando) >= Historia.CADA_CARINHO) yield* this.apresentar('fala');      // a declaração tem hora certa, fora do sorteio
+      if (this.dica) yield* this.convite();
       let faltam = Historia.CENAS.filter(n => n !== 'passeio' && n !== 'fala' && !this.vistas.includes(n));
       if (!faltam.length) { this.vistas = this.vistas.slice(-3); continue; }       // viu todas: recomeça, sem repetir as últimas
       yield* this.apresentar(faltam[Math.floor(Math.random() * faltam.length)]);
@@ -1128,6 +1129,10 @@ class Historia {
     if (Historia.NOVAS[nome]) yield* this.posicionar(Historia.NOVAS[nome]);
     yield* this[nome]();
     this.limpar(); this.olhar(); yield* this.pausa(.3);
+  }
+  *convite() {                                 // só na primeira visita, e só se ainda não descobriram sozinhos
+    this.dica = false; this.cena = 'convite'; this.aoComecar('convite'); yield* this.posicionar(84);
+    this.dizer(this.ela, 'toca na gente!', 4); yield* this.cada(this.falando(5), this.pulinhos(11)); this.limpar(); this.olhar(); yield* this.pausa(.3);
   }
   *abraco() {
     this.juntar('abraca'); yield* this.quadros(.9, [0, .35]);
@@ -1353,8 +1358,8 @@ async function chamarBonecos() {
   const h = new Historia(), baloes = new Map(); let dpr = 1, retrato = '';
   try { await folha.decode(); } catch { return; }
   // cenas já vistas e a última declaração ficam guardadas: voltar ao site mostra outras cenas
-  try { const g = JSON.parse(localStorage.getItem('bonecos') || '{}'); h.vistas = (g.vistas || []).filter(n => Historia.CENAS.includes(n)); if (g.carinho) h.carinho = g.carinho; } catch { }
-  const lembrar = () => { palco.dataset.cena = h.cena; try { localStorage.setItem('bonecos', JSON.stringify({ vistas: h.vistas, carinho: h.carinho })); } catch { } };
+  try { const g = JSON.parse(localStorage.getItem('bonecos') || '{}'); h.vistas = (g.vistas || []).filter(n => Historia.CENAS.includes(n)); if (g.carinho) h.carinho = g.carinho; h.dica = g.dica !== false; } catch { }
+  const lembrar = () => { palco.dataset.cena = h.cena; try { localStorage.setItem('bonecos', JSON.stringify({ vistas: h.vistas, carinho: h.carinho, dica: h.dica })); } catch { } };
   h.aoComecar = h.aoDeclarar = lembrar;
   h.vendoFotos = () => ['#carrossel', '#mural'].includes(document.querySelector('nav a[aria-current]')?.hash);
 
