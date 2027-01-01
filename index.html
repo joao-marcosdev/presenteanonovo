@@ -1042,6 +1042,9 @@ class Historia {
     this.ele.x = -50 * this.esc; this.ela.x = this.larg + 50 * this.esc;
     this.ele.y = this.ela.y = this.piso(0); this.roteiro = this.historia();
   }
+  mudar(x) {                                   // tocaram neles: param o que estão fazendo e começam uma cena que ainda não apareceu
+    this.limpar(); this.soltar(); this.chuva(x, 5); this.roteiro = this.historia(true);
+  }
   limpar() {                                   // a cena foi interrompida: nada dela pode sobrar
     this.rindo = 0; for (const b of [this.ele, this.ela]) Object.assign(b, { anim: 'parado', fala: null, plano: 0 });
   }
@@ -1108,8 +1111,8 @@ class Historia {
   *quadros(freq, ...pares) { for (const [q, s] of pares) { this.par.quadro = q; this.ritmo = freq; yield* this.pausa(s); } }
 
   /* ---------- cenas ---------- */
-  *historia() {
-    yield* this.encontrar(true);
+  *historia(tocaram) {
+    yield* this.encontrar(true, tocaram);
     while (true) {
       if (Math.abs(Date.now() - this.carinho.quando) >= Historia.CADA_CARINHO) yield* this.apresentar('fala');      // a declaração tem hora certa, fora do sorteio
       let faltam = Historia.CENAS.filter(n => n !== 'passeio' && n !== 'fala' && !this.vistas.includes(n));
@@ -1325,7 +1328,7 @@ class Historia {
   raivinha() { this.soltarUm(this.ela, 'raivinha', this.sorteia(34, 46), this.sorteia(76, 96)); }
   gota() { this.soltarUm(this.ele, 'gota', 20, 62, .7, { v: -38 * this.esc, dura: 1 }); }
   coracao(x, y) { this.coracoes.push({ nome: 'coracao', x, y, v: this.sorteia(32, 58) * this.esc, t: 0, fase: this.sorteia(0, 6), z: Math.random() < .4 ? 1.2 : .75, dura: 1.8 }); }
-  chuva(x, n) { for (let i = 0; i < n; i++) this.coracao(x + this.sorteia(-26, 26) * this.esc, this.sorteia(108, 140) * this.esc); }
+  chuva(x, n) { for (let i = 0; i < n; i++) this.coracao(x + this.sorteia(-26, 26) * this.esc, Math.max(this.ele.y, this.ela.y) + this.sorteia(108, 140) * this.esc); }
   soltarCoracoes() {
     const { ele, ela, par, esc, juntos } = this;
     if (!juntos) this.ritmo = .9;
@@ -1446,6 +1449,27 @@ async function chamarBonecos() {
   medir(); h.comecar(); addEventListener('resize', medir);
   let y0 = scrollY, t0 = performance.now(), antes = t0;
   addEventListener('scroll', () => { const t = performance.now(); if (t - t0 > 30) { h.rolagem = Math.max(h.rolagem, Math.abs(scrollY - y0) / (t - t0) * 1000); y0 = scrollY; t0 = t; } }, { passive: true });
+
+  /* ---------- tocar neles muda a cena ----------
+     O desenho não cobre a página: se houver um botão, link ou campo embaixo, o toque é dele. */
+  let toque = null, ultimo = -1000;
+  function emCima(e) {                         // em qual dos dois o dedo ou o mouse está
+    if (palco.style.opacity === '0' || !(e.target instanceof Element) || e.target.closest('a,button,input,textarea,select,label,[contenteditable]')) return null;
+    const alto = palco.getBoundingClientRect().bottom - e.clientY, folga = e.pointerType === 'touch' ? 8 : 2;
+    return (h.juntos ? [h.par] : [h.ele, h.ela]).find(b => {
+      const [n, i] = pose(b), [, , w, a, ox, oy] = QUADROS[n][i % QUADROS[n].length], x = (e.clientX - b.x) * b.dir / h.esc, y = (alto - b.y) / h.esc, f = folga / h.esc;
+      return x > ox - f && x < ox + w + f && y > -oy - a - f && y < -oy + f;
+    });
+  }
+  addEventListener('pointerdown', e => { const b = e.isPrimary && e.button === 0 && emCima(e); toque = b ? { x: e.clientX, y: e.clientY, t: e.timeStamp, onde: b.x } : null; });
+  addEventListener('mousedown', e => { if (toque) e.preventDefault(); });           // cliques rápidos não selecionam o texto da página
+  addEventListener('pointercancel', () => { toque = null; });                     // era o dedo rolando a página
+  addEventListener('pointerup', e => {
+    const q = toque; toque = null;
+    if (!q || Math.hypot(e.clientX - q.x, e.clientY - q.y) > 10 || e.timeStamp - q.t > 700 || e.timeStamp - ultimo < 400) return;
+    ultimo = e.timeStamp; h.mudar(q.onde);
+  });
+  addEventListener('pointermove', e => { if (e.pointerType === 'mouse') document.documentElement.style.cursor = emCima(e) ? 'pointer' : ''; }, { passive: true });
   requestAnimationFrame(function quadro(agora) {
     requestAnimationFrame(quadro);
     if (agora - antes < 24) return;            // até uns 40 quadros por segundo: poupa bateria
