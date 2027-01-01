@@ -230,6 +230,7 @@ nav a[aria-current]{background:var(--castanho);color:#fff}
   .mini{bottom:calc(max(14px,env(safe-area-inset-bottom,0px)) + 68px)}
   .adiciona>div:last-child{order:-1;max-width:330px;width:100%;margin:auto}
 }
+@media(max-width:360px){ .barra #volume{display:none} }   /* sobra espaço para a barra da música; o botão de silenciar continua */
 @media(max-height:720px) and (min-width:821px){ .topo{padding-top:20px;padding-bottom:84px} .topo h1{font-size:36px} .tempo{margin:12px 0 12px} .tempo b{font-size:84px} .desde{margin-top:10px} .tocador{margin-top:14px} }
 @media(max-height:720px){ #carrossel{padding-top:24px} .trilho{--w:min(76vw,max(37vh,210px));padding-block:22px 26px} }
 @media(prefers-reduced-motion:reduce){
@@ -480,7 +481,7 @@ function abrirCarta() {                          // 1º toque abre; tocar de nov
   $('envelope').classList.add('aberto');
 }
 function animarEnvelope(agora) {
-  if ($('tela-carta').hidden) return;
+  if ($('tela-carta').hidden || $('envelope').hidden) return;
   requestAnimationFrame(animarEnvelope);
   if (agora - ultimoEnv < 70) return;
   ultimoEnv = Math.max(ultimoEnv + 70, agora - 70);   // compensa atrasos, para manter o ritmo do desenho original
@@ -631,6 +632,7 @@ audio.ontimeupdate = audio.onloadedmetadata = () => {
 };
 $('m-pos').oninput = () => { arrastando = true; if (audio.duration) $('m-agora').textContent = minutos($('m-pos').value / 1000 * audio.duration); };
 $('m-pos').onchange = () => { if (audio.duration) audio.currentTime = $('m-pos').value / 1000 * audio.duration; arrastando = false; };
+for (const tipo of ['pointerup', 'pointercancel', 'touchend', 'blur']) $('m-pos').addEventListener(tipo, () => setTimeout(() => { arrastando = false; }));   // soltou no mesmo lugar: não há "change"
 function som(mudo) {
   audio.muted = mudo;
   document.body.classList.toggle('sem-som', mudo);
@@ -752,23 +754,27 @@ async function gravarSeMaisNova(nova) {
   const daqui = (await noBanco('readonly', s => s.getAll())).find(f => f.id === nova.id);
   if (!daqui || nova.mod > daqui.mod) await noBanco('readwrite', s => s.put(nova));
 }
+const contaFoto = id => !id.startsWith('foto-') || doArquivo.has(id);
+async function mostrarNovidades() {               // refaz a tela só se o banco deste aparelho tem algo mais novo do que ela
+  const naTela = new Map(fotos.map(f => [f.id, f.mod])), daqui = await noBanco('readonly', s => s.getAll());
+  if (daqui.some(f => contaFoto(f.id) && (f.apagada ? naTela.get(f.id) <= f.mod : !(naTela.get(f.id) >= f.mod)))) await redesenharComNuvem();
+}
 async function sincronizar() {
   if (!nuvem.ligada || !nuvem.senha) return;
   if (nuvem.rodando) { nuvem.denovo = true; return; }
   nuvem.rodando = true;
-  const conta = id => !id.startsWith('foto-') || doArquivo.has(id);
   try {
     $('nuvem').textContent = 'Sincronizando as fotos…';
     const la = await listarNuvem(), aqui = new Map((await noBanco('readonly', s => s.getAll())).map(f => [f.id, f]));
-    let mudou = false, falhas = 0;
-    for (const [id, f] of la) if (conta(id) && (!aqui.has(id) || f.mod > aqui.get(id).mod)) {
-      try { const nova = await baixarDaNuvem(id, f); await gravarSeMaisNova(nova); mudou = true; }
+    let falhas = 0;
+    for (const [id, f] of la) if (contaFoto(id) && (!aqui.has(id) || f.mod > aqui.get(id).mod)) {
+      try { await gravarSeMaisNova(await baixarDaNuvem(id, f)); }
       catch (e) { if (e.onde || e instanceof TypeError) throw e; falhas++; }   // uma foto estragada não impede as outras
     }
-    for (const [id, f] of aqui) if (conta(id) && (!la.has(id) || f.mod > la.get(id).mod)) {
+    for (const [id, f] of aqui) if (contaFoto(id) && (!la.has(id) || f.mod > la.get(id).mod)) {
       try { await enviarParaNuvem(f); } catch (e) { if (e.status !== 400) throw e; falhas++; }
     }
-    if (mudou) await redesenharComNuvem();
+    await mostrarNovidades();
     $('nuvem').textContent = falhas ? `${falhas} foto(s) não puderam ser sincronizadas.` : 'Tudo sincronizado: vocês dois veem as mesmas fotos.';
   } catch (e) {
     console.warn('Nuvem:', e.message);
@@ -777,15 +783,18 @@ async function sincronizar() {
       : e.status === 429 ? 'O limite gratuito de hoje acabou. As fotos serão enviadas amanhã.'
       : e.status ? 'O banco de dados respondeu com erro. Confira a configuração do Firebase.'
       : 'Sem conexão. As fotos estão guardadas aqui e serão enviadas quando a internet voltar.';
+    await mostrarNovidades().catch(() => {});       // as que chegaram antes da falha já aparecem
   } finally {
     nuvem.rodando = false;
     if (nuvem.denovo) { nuvem.denovo = false; sincronizar(); }
   }
 }
 async function redesenharComNuvem() {
-  while (document.querySelector('.edita')) await espera(1000);   // não atrapalha quem está editando uma legenda
-  const antigas = fotos, vista = fotos[atual]?.id;
-  await carregarFotos();
+  const antigas = [], vista = fotos[atual]?.id;
+  do {
+    while (document.querySelector('.edita')) await espera(1000);   // não atrapalha quem está editando uma legenda
+    antigas.push(...fotos); await carregarFotos();
+  } while (document.querySelector('.edita'));      // começou a editar durante a leitura: lê de novo depois
   const onde = fotos.findIndex(f => f.id === vista);
   desenhar(onde < 0 ? Math.max(0, Math.min(atual, fotos.length - 1)) : onde);
   antigas.forEach(f => URL.revokeObjectURL(f.url));
@@ -828,7 +837,7 @@ function desenhar(irPara) {
   $('parede').replaceChildren(...fotos.map((f, i) => {
     const li = document.createElement('li'), fig = polaroid(f), ver = document.createElement('button'), acoes = document.createElement('div');
     li.style.setProperty('--g', [-2.5, 1.8, -1, 2.6, -1.8][i % 5] + 'deg');
-    ver.className = 'ver'; ver.setAttribute('aria-label', 'Ver no carrossel: ' + (f.legenda || 'foto ' + (i + 1)));
+    ver.className = 'ver'; ver.setAttribute('aria-label', nomeDoVer(f, i));
     ver.append(fig.firstChild); fig.prepend(ver);
     ver.onclick = () => { $('carrossel').scrollIntoView(); irAte(i, 'auto'); };
     acoes.className = 'acoes';
@@ -841,6 +850,12 @@ function desenhar(irPara) {
   $('nada').hidden = fotos.length > 0; $('sub-mural').hidden = !fotos.length;
   irAte(irPara ?? Math.min(atual, $('trilho').children.length - 1), 'auto');
 }
+const nomeDoVer = (f, i) => 'Ver no carrossel: ' + (f.legenda || 'foto ' + (i + 1));
+function mostrarLegenda(foto) {
+  const i = fotos.findIndex(f => f.id === foto.id);
+  for (const li of [$('trilho').children[i], $('parede').children[i]]) if (li) { li.querySelector('figcaption').textContent = foto.legenda; li.querySelector('img').alt = foto.legenda || 'Foto nossa'; }
+  $('parede').children[i]?.querySelector('.ver').setAttribute('aria-label', nomeDoVer(foto, i));
+}
 function editar(foto, fig) {
   const leg = fig.querySelector('figcaption');
   if (leg.firstElementChild) return;
@@ -848,16 +863,16 @@ function editar(foto, fig) {
   campo.className = 'edita'; campo.maxLength = 90; campo.value = foto.legenda; campo.setAttribute('aria-label', 'Nova legenda');
   leg.replaceChildren(campo); campo.focus();
   let feito = false;
-  const fim = async salvar => {
+  const fim = async salvar => {                // troca só os textos: refazer o mural aqui faria o próximo clique se perder
     if (feito) return; feito = true;
-    const antes = foto.legenda;
-    if (salvar && campo.value.trim() !== antes) {
-      foto.legenda = campo.value.trim();
-      try { await guardar(foto); } catch { foto.legenda = antes; torrada('Não consegui salvar a legenda neste navegador.'); }
-    }
-    desenhar();
+    const antes = foto.legenda, focado = document.activeElement === campo;
+    if (salvar) foto.legenda = campo.value.trim();
+    mostrarLegenda(foto);
+    if (focado) fig.querySelector('.acoes button').focus({ preventScroll: true });
+    if (foto.legenda === antes) return;
+    try { await guardar(foto); } catch { foto.legenda = antes; mostrarLegenda(foto); torrada('Não consegui salvar a legenda neste navegador.'); }
   };
-  campo.onkeydown = e => { if (e.key === 'Enter') fim(true); if (e.key === 'Escape') fim(false); };
+  campo.onkeydown = e => { if (e.isComposing || (e.key !== 'Enter' && e.key !== 'Escape')) return; e.preventDefault(); fim(e.key === 'Enter'); };
   campo.onblur = () => fim(true);
 }
 async function apagar(foto) {
@@ -928,7 +943,7 @@ async function reduzir(arquivo) {
     return await blob.arrayBuffer();
   } finally { URL.revokeObjectURL(url); }
 }
-async function proxima(recado = '') {
+async function proxima(recado = '', manterLegenda = false) {
   pronta = null; abrindoFoto = true;
   while (fila.length && !pronta) {
     const arq = fila.shift();
@@ -939,7 +954,8 @@ async function proxima(recado = '') {
   $('previa-img').hidden = !pronta; $('vazio').hidden = !!pronta; $('pular').hidden = !pronta;
   if (pronta) $('previa-img').src = pronta.url; else $('previa-img').removeAttribute('src');
   $('salvar').textContent = pronta ? 'Guardar foto' : 'Escolher foto';
-  $('legenda').value = ''; legendaMudou();
+  if (!manterLegenda) $('legenda').value = '';
+  legendaMudou();
   if (pronta && totalFila > 1) recado += ` Foto ${totalFila - fila.length} de ${totalFila}.`;
   $('aviso').textContent = recado.trim();
   if (pronta) $('legenda').focus({ preventScroll: true });
@@ -948,7 +964,7 @@ function receber(lista) {
   const novas = [...lista].filter(a => a.type.startsWith('image/') || /\.(heic|heif)$/i.test(a.name));
   if (!novas.length) { $('aviso').textContent = 'Isso não parece ser uma foto. Escolha uma imagem JPG ou PNG.'; return; }
   if (pronta || abrindoFoto) { fila.push(...novas); totalFila += novas.length; $('aviso').textContent = `Foto ${totalFila - fila.length} de ${totalFila}.`; return; }
-  fila = novas; totalFila = novas.length; proxima();
+  fila = novas; totalFila = novas.length; proxima('', true);   // a legenda pode ter sido escrita antes de escolher a foto
 }
 const legendaMudou = () => $('previa-leg').textContent = $('legenda').value || 'Sua legenda aparece aqui';
 $('legenda').oninput = legendaMudou;
@@ -956,6 +972,11 @@ $('arquivo').onchange = e => { receber(e.target.files); e.target.value = ''; };
 $('previa').ondragover = e => { e.preventDefault(); $('previa').classList.add('solta'); };
 $('previa').ondragleave = () => $('previa').classList.remove('solta');
 $('previa').ondrop = e => { e.preventDefault(); $('previa').classList.remove('solta'); receber(e.dataTransfer.files); };
+// Sem isto, soltar uma foto fora da caixa faria o navegador sair do site para abrir o arquivo.
+for (const tipo of ['dragover', 'drop']) addEventListener(tipo, e => {
+  if (e.defaultPrevented || !e.dataTransfer?.types.includes('Files')) return;
+  e.preventDefault(); e.dataTransfer.dropEffect = 'none';
+});
 $('pular').onclick = () => proxima();
 async function salvarFoto() {
   if (abrindoFoto) return;
